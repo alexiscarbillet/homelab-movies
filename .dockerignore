@@ -1,0 +1,8 @@
+.git
+.github
+data
+cache
+node_modules
+test
+README.md
+.env
