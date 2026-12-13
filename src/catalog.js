@@ -1,6 +1,7 @@
 // What the pages show: lists of movies, and one movie with who has seen it.
 
 import { WEIGHTED_RATING } from "./recommend.js";
+import { PEOPLE } from "./database.js";
 import { tone } from "./sentiment.js";
 import { classicLimit, daysBefore, NEW_DAYS } from "./sync.js";
 
@@ -25,7 +26,8 @@ function decorate(database, movies) {
   `);
   const sources = database.prepare("SELECT source FROM availability WHERE movie_id = ?");
   const watches = database.prepare(`
-    SELECT username, watched_on AS watchedOn, rating, comment FROM watches WHERE movie_id = ? ORDER BY username
+    SELECT person, watched_on AS watchedOn, rating, comment, added_by AS addedBy FROM watches
+    WHERE movie_id = ? ORDER BY person
   `);
   return movies.map((movie) => ({
     ...movie,
@@ -36,8 +38,8 @@ function decorate(database, movies) {
   }));
 }
 
-// seen: "any", "nobody", "someone", "everyone", "by:<username>" or "not:<username>".
-export function listMovies(database, { list, genre, source, seen, query, sort, page, people, now }) {
+// seen: "any", "nobody", "someone", "everyone", "by:<person>" or "not:<person>".
+export function listMovies(database, { list, genre, source, seen, query, sort, page, now }) {
   const where = [];
   const values = [];
   const add = (sql, ...parameters) => {
@@ -53,11 +55,9 @@ export function listMovies(database, { list, genre, source, seen, query, sort, p
   if (source !== null) add("id IN (SELECT movie_id FROM availability WHERE source = ?)", source);
   if (seen === "nobody") add("id NOT IN (SELECT movie_id FROM watches)");
   if (seen === "someone") add("id IN (SELECT movie_id FROM watches)");
-  if (seen === "everyone") {
-    add("(SELECT COUNT(*) FROM watches WHERE movie_id = movies.id) >= ?", Math.max(1, people.length));
-  }
-  if (seen.startsWith("by:")) add("id IN (SELECT movie_id FROM watches WHERE username = ?)", seen.slice(3));
-  if (seen.startsWith("not:")) add("id NOT IN (SELECT movie_id FROM watches WHERE username = ?)", seen.slice(4));
+  if (seen === "everyone") add("(SELECT COUNT(*) FROM watches WHERE movie_id = movies.id) = ?", PEOPLE.length);
+  if (seen.startsWith("by:")) add("id IN (SELECT movie_id FROM watches WHERE person = ?)", seen.slice(3));
+  if (seen.startsWith("not:")) add("id NOT IN (SELECT movie_id FROM watches WHERE person = ?)", seen.slice(4));
   if (query) {
     const like = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
     add(`(title LIKE ? ESCAPE '\\' OR original_title LIKE ? ESCAPE '\\' OR id IN (

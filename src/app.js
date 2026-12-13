@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { getMovie, getMovies, listMovies, LISTS, SORTS } from "./catalog.js";
-import { addPerson, createDatabase, defaultDatabasePath, getState, listPeople } from "./database.js";
+import { createDatabase, defaultDatabasePath, getState, listPeople, PEOPLE, renamePerson } from "./database.js";
 import { authzMetrics, identityFromRequest, recordDenied, userList } from "./identity.js";
 import { createPosters } from "./posters.js";
 import { recommend } from "./recommend.js";
@@ -14,6 +14,7 @@ import { createSync, saveMovies, SOURCES } from "./sync.js";
 import { createTmdb, TmdbError } from "./tmdb.js";
 
 const MAX_BODY_BYTES = 16384;
+const MAX_NAME_LENGTH = 40;
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const STATIC_FILES = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -21,6 +22,8 @@ const STATIC_FILES = new Map([
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
   ["/tmdb.svg", ["tmdb.svg", "image/svg+xml"]]
 ]);
+
+const NOT_LINKED = "Your certificate is not linked to one of the two people: you can only look.";
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -146,8 +149,10 @@ function readJson(request) {
 }
 
 // The person is the name on their lab certificate (identity.js, homelab-docs app-identity.md).
-// Admin and members alike browse, say who has seen a movie, and rate it for themselves; nobody
-// rates or comments for someone else. Only the admin may start a catalogue update by hand.
+// PEOPLE links certificates to the two people of the app ("alice,bob": alice is user1, bob user2).
+// Each one marks movies as seen for themselves or for both, and rates, comments and renames only
+// themselves, the admin included; anybody else only looks. Only the admin may start a catalogue
+// update by hand.
 function requireIdentity(request, env, action, pathname) {
   const identity = identityFromRequest(request, env);
   if (!identity) {
@@ -173,14 +178,14 @@ function choice(value, allowed, message) {
   return value;
 }
 
-function listFilters(searchParams, people) {
+function listFilters(searchParams) {
   const genre = searchParams.get("genre") || null;
   if (genre !== null && !/^\d{1,9}$/.test(genre)) throw new HttpError(400, "Choose a valid category.");
   const source = searchParams.get("source") || null;
   if (source !== null) choice(source, SOURCES.map(({ id }) => id), "Choose a valid service.");
   const page = searchParams.get("page") ?? "1";
   if (!/^[1-9]\d{0,3}$/.test(page)) throw new HttpError(400, "Choose a valid page.");
-  const perPerson = people.flatMap(({ username }) => [`by:${username}`, `not:${username}`]);
+  const perPerson = PEOPLE.flatMap((person) => [`by:${person}`, `not:${person}`]);
   return {
     genre: genre === null ? null : Number(genre),
     source,
@@ -196,6 +201,14 @@ function searchText(value) {
   const query = typeof value === "string" ? value.trim() : "";
   if (query.length > 100) throw new HttpError(400, "The search text is too long.");
   return query;
+}
+
+function nameInput(value) {
+  const name = typeof value === "string" ? value.normalize("NFC").replace(/\s+/g, " ").trim() : "";
+  if (name.length < 1 || name.length > MAX_NAME_LENGTH || /[\p{Cc}\p{Cf}<>]/u.test(name)) {
+    throw new HttpError(400, `Choose a name of 1 to ${MAX_NAME_LENGTH} characters, without < or >.`);
+  }
+  return name;
 }
 
 function watchInput(payload, now) {
@@ -284,14 +297,16 @@ export function createApp({
   posterDirectory = env.POSTER_CACHE_DIR || join(dirname(resolve(dbPath)), "posters"),
   syncOptions = {}
 } = {}) {
-  const database = createDatabase(dbPath);
-  for (const username of userList(env.PEOPLE)) addPerson(database, username, clock().toISOString());
+  const usernames = [...userList(env.PEOPLE)];
+  const database = createDatabase(dbPath, usernames);
   const posters = createPosters({ directory: posterDirectory, tmdb });
   const sync = createSync({ database, tmdb, clock, ...syncOptions });
   // With METRICS_PORT set, /metrics is served only there (createMetricsServer): the app port is
   // reachable through the ingress.
   const separateMetrics = Boolean(env.METRICS_PORT);
   let recommendSeconds = 0;
+
+  const personOf = (identity) => PEOPLE[usernames.indexOf(identity.user)] ?? null;
 
   function sendMovie(response, id) {
     const movie = getMovie(database, id);
@@ -314,23 +329,22 @@ export function createApp({
     response.end(body);
   }
 
-  async function changeWatch(request, response, identity, { id, username }) {
+  async function changeWatch(request, response, identity, { id, person }) {
     requireBrowserAction(request);
-    if (!listPeople(database).some((person) => person.username === username)) {
-      throw new HttpError(404, "Person not found.");
-    }
+    const me = personOf(identity);
+    const refuse = (action, message) => forbid(identity, action, new URL(request.url, "http://localhost").pathname, message);
+    if (!me) refuse("watch.write", NOT_LINKED);
     if (!database.prepare("SELECT 1 FROM movies WHERE id = ?").get(id)) {
       throw new HttpError(404, "Movie not found.");
     }
-    const own = username === identity.user;
+    const own = person === me;
+    const find = database.prepare("SELECT added_by AS addedBy FROM watches WHERE movie_id = ? AND person = ?");
     if (request.method === "DELETE") {
-      const review = database.prepare(`
-        SELECT 1 FROM watches WHERE movie_id = ? AND username = ? AND (rating IS NOT NULL OR comment <> '')
-      `).get(id, username);
-      if (!own && review) {
-        throw new HttpError(409, "They rated or commented on this movie: only they can take it off their list.");
+      const watch = find.get(id, person);
+      if (!own && watch && watch.addedBy !== me) {
+        refuse("watch.write", "This movie is on the other person's own list: only they can take it off.");
       }
-      database.prepare("DELETE FROM watches WHERE movie_id = ? AND username = ?").run(id, username);
+      database.prepare("DELETE FROM watches WHERE movie_id = ? AND person = ?").run(id, person);
       return sendMovie(response, id);
     }
     const now = clock();
@@ -338,20 +352,23 @@ export function createApp({
     const at = now.toISOString();
     if (own) {
       database.prepare(`
-        INSERT INTO watches (movie_id, username, watched_on, rating, comment, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(movie_id, username) DO UPDATE SET watched_on = excluded.watched_on,
-          rating = excluded.rating, comment = excluded.comment, updated_at = excluded.updated_at
-      `).run(id, username, watchedOn, rating, comment, at, at);
+        INSERT INTO watches (movie_id, person, watched_on, rating, comment, added_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(movie_id, person) DO UPDATE SET watched_on = excluded.watched_on, rating = excluded.rating,
+          comment = excluded.comment, added_by = excluded.added_by, updated_at = excluded.updated_at
+      `).run(id, person, watchedOn, rating, comment, me, at, at);
     } else {
       if (rating !== null || comment) {
-        forbid(identity, "watch.rate-other", new URL(request.url, "http://localhost").pathname,
-          "You can only rate and comment for yourself.");
+        refuse("watch.rate-other", "You can only rate and comment for yourself.");
+      }
+      if (!find.get(id, me)) {
+        refuse("watch.write", "You can mark a movie as seen for yourself or for both of you, not for the other person alone.");
       }
       // If it is already on their list, nothing of theirs changes.
       database.prepare(`
-        INSERT OR IGNORE INTO watches (movie_id, username, watched_on, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-      `).run(id, username, watchedOn, at, at);
+        INSERT OR IGNORE INTO watches (movie_id, person, watched_on, added_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(id, person, watchedOn, me, at, at);
     }
     return sendMovie(response, id);
   }
@@ -359,12 +376,11 @@ export function createApp({
   async function handleApi(request, response, url, identity) {
     const { pathname, searchParams } = url;
     const route = `${request.method} ${pathname}`;
-    const people = listPeople(database);
 
     if (route === "GET /api/me") {
       return sendJson(response, 200, {
-        user: { username: identity.user, role: identity.role },
-        people,
+        user: { username: identity.user, role: identity.role, person: personOf(identity) },
+        people: listPeople(database),
         genres: database.prepare("SELECT id, name FROM genres ORDER BY name").all(),
         sources: SOURCES.map(({ id, label }) => ({ id, label })),
         catalog: {
@@ -378,20 +394,21 @@ export function createApp({
       });
     }
     if (route === "GET /api/movies") {
-      const filters = { ...listFilters(searchParams, people), query: searchText(searchParams.get("q")) };
-      return sendJson(response, 200, listMovies(database, { ...filters, people, now: clock() }));
+      const filters = { ...listFilters(searchParams), query: searchText(searchParams.get("q")) };
+      return sendJson(response, 200, listMovies(database, { ...filters, now: clock() }));
     }
     if (route === "GET /api/recommendations") {
-      const { genre, source } = listFilters(searchParams, people);
-      const audience = choice(searchParams.get("for") ?? "me", ["me", "everyone"], "Choose who it is for.");
-      const usernames = audience === "me" ? [identity.user] : people.map(({ username }) => username);
+      const { genre, source } = listFilters(searchParams);
+      const audience = choice(searchParams.get("for") ?? personOf(identity) ?? "everyone", ["everyone", ...PEOPLE],
+        "Choose who it is for.");
+      const people = audience === "everyone" ? PEOPLE : [audience];
       const start = performance.now();
-      const results = recommend(database, { usernames, genre, source });
+      const results = recommend(database, { people, genre, source });
       recommendSeconds = (performance.now() - start) / 1000;
       const movies = getMovies(database, results.map(({ id }) => id));
       const basedOn = database.prepare(`
-        SELECT COUNT(*) AS count FROM watches WHERE username IN (${usernames.map(() => "?").join(", ")})
-      `).get(...usernames).count;
+        SELECT COUNT(*) AS count FROM watches WHERE person IN (${people.map(() => "?").join(", ")})
+      `).get(...people).count;
       return sendJson(response, 200, {
         basedOn,
         movies: movies.map((movie, index) => ({ ...movie, reasons: results[index].reasons }))
@@ -415,6 +432,16 @@ export function createApp({
       return sendJson(response, 202, { started: sync.start() });
     }
 
+    const person = pathname.match(/^\/api\/people\/(user[12])$/);
+    if (person && request.method === "PUT") {
+      requireBrowserAction(request);
+      if (person[1] !== personOf(identity)) {
+        forbid(identity, "person.rename", pathname, "You can only change your own name.");
+      }
+      renamePerson(database, person[1], nameInput((await readJson(request))?.name));
+      return sendJson(response, 200, { people: listPeople(database) });
+    }
+
     const movie = pathname.match(/^\/api\/movies\/(\d{1,10})$/);
     if (movie && request.method === "GET") {
       const id = Number(movie[1]);
@@ -428,9 +455,9 @@ export function createApp({
       }
       return sendMovie(response, id);
     }
-    const watch = pathname.match(/^\/api\/movies\/(\d{1,10})\/watches\/([a-z][a-z0-9-]{0,31})$/);
+    const watch = pathname.match(/^\/api\/movies\/(\d{1,10})\/watches\/(user[12])$/);
     if (watch && ["PUT", "DELETE"].includes(request.method)) {
-      return changeWatch(request, response, identity, { id: Number(watch[1]), username: watch[2] });
+      return changeWatch(request, response, identity, { id: Number(watch[1]), person: watch[2] });
     }
     return sendJson(response, 404, { error: "Not found." });
   }
@@ -453,7 +480,6 @@ export function createApp({
       if (pathname === "/api" || pathname.startsWith("/api/")) {
         const action = pathname === "/api/me" ? "me.read" : pathname === "/api/sync" ? "catalog.sync" : "movies.api";
         const identity = requireIdentity(request, env, action, pathname);
-        addPerson(database, identity.user, clock().toISOString());
         return await handleApi(request, response, url, identity);
       }
       if (request.method === "GET" && pathname.startsWith("/posters/")) {

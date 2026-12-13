@@ -195,6 +195,18 @@ label span { color: var(--muted); font-size: 13px; }
 .credits img { display: block; }
 .link-button { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
 
+.names {
+  width: min(360px, 100% - 24px);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+  color: inherit;
+}
+
+.names h2 { margin: 0 0 14px; }
+.names input { width: 100%; margin-bottom: 16px; }
+
 .movie {
   width: min(880px, 100% - 24px);
   max-height: calc(100dvh - 24px);

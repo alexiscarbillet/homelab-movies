@@ -82,10 +82,10 @@ test("TMDB's 429 is respected", async (t) => {
 
 test("old movies are forgotten unless seen, and details are loaded again after 5 months", async (t) => {
   const app = await startApp(t);
-  await app.alice("/api/movies/1/watches/alice", { method: "PUT", body: { rating: 5 } });
+  await app.alice("/api/movies/1/watches/user1", { method: "PUT", body: { rating: 5 } });
   app.server.database.exec("INSERT INTO movies (id, title, original_title, updated_at) VALUES (900, 'Gone', 'Gone', '2026-01-01T00:00:00.000Z')");
   app.server.database.exec("INSERT INTO movies (id, title, original_title, updated_at) VALUES (901, 'Gone but seen', 'x', '2026-01-01T00:00:00.000Z')");
-  await app.alice("/api/movies/901/watches/alice", { method: "PUT", body: {} });
+  await app.alice("/api/movies/901/watches/user1", { method: "PUT", body: {} });
   await sync(app);
   const ids = app.server.database.prepare("SELECT id FROM movies WHERE id >= 900").all().map(({ id }) => id);
   assert.deepEqual(ids, [901]);

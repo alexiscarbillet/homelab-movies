@@ -6,7 +6,27 @@ export function defaultDatabasePath() {
   return process.env.DB_PATH || join(process.cwd(), "data", "movies.sqlite");
 }
 
-export function createDatabase(dbPath = defaultDatabasePath()) {
+export const PEOPLE = ["user1", "user2"];
+
+// The household's own data: one row per person and movie seen. added_by: who put the movie on the
+// list, then the person themselves as soon as they save something.
+const WATCHES = `
+  CREATE TABLE IF NOT EXISTS watches (
+    movie_id INTEGER NOT NULL REFERENCES movies(id),
+    person TEXT NOT NULL CHECK (person IN ('user1', 'user2')),
+    watched_on TEXT,
+    rating INTEGER CHECK (rating BETWEEN 1 AND 5),
+    comment TEXT NOT NULL DEFAULT '',
+    added_by TEXT NOT NULL CHECK (added_by IN ('user1', 'user2')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (movie_id, person)
+  ) STRICT;
+`;
+
+// `usernames`: the certificate names of user1 and user2, to convert a database that still has the
+// names themselves.
+export function createDatabase(dbPath = defaultDatabasePath(), usernames = []) {
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
@@ -16,7 +36,9 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
-
+  `);
+  migrateUsernames(database, usernames);
+  database.exec(`
     -- What TMDB knows about a movie. Cached data: refreshed by src/sync.js, never older than
     -- TMDB's 6-month limit.
     CREATE TABLE IF NOT EXISTS movies (
@@ -63,21 +85,11 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
     ) STRICT, WITHOUT ROWID;
 
     CREATE TABLE IF NOT EXISTS people (
-      username TEXT PRIMARY KEY,
-      created_at TEXT NOT NULL
+      id TEXT PRIMARY KEY CHECK (id IN ('user1', 'user2')),
+      name TEXT NOT NULL
     ) STRICT;
-
-    -- The household's own data: one row per person and movie seen.
-    CREATE TABLE IF NOT EXISTS watches (
-      movie_id INTEGER NOT NULL REFERENCES movies(id),
-      username TEXT NOT NULL REFERENCES people(username),
-      watched_on TEXT,
-      rating INTEGER CHECK (rating BETWEEN 1 AND 5),
-      comment TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (movie_id, username)
-    ) STRICT;
+    INSERT OR IGNORE INTO people (id, name) VALUES ('user1', 'User 1'), ('user2', 'User 2');
+    ${WATCHES}
 
     CREATE TABLE IF NOT EXISTS sync_state (
       key TEXT PRIMARY KEY,
@@ -89,9 +101,29 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
     CREATE INDEX IF NOT EXISTS movie_genres_genre_idx ON movie_genres(genre_id);
     CREATE INDEX IF NOT EXISTS movie_features_name_idx ON movie_features(kind, name);
     CREATE INDEX IF NOT EXISTS availability_movie_idx ON availability(movie_id);
-    CREATE INDEX IF NOT EXISTS watches_username_idx ON watches(username);
+    CREATE INDEX IF NOT EXISTS watches_person_idx ON watches(person);
   `);
   return database;
+}
+
+function migrateUsernames(database, usernames) {
+  const columns = database.prepare("PRAGMA table_info(watches)").all().map(({ name }) => name);
+  if (!columns.includes("username")) return;
+  const unknown = database.prepare("SELECT DISTINCT username FROM watches").all()
+    .filter(({ username }) => !usernames.slice(0, PEOPLE.length).includes(username));
+  if (unknown.length) {
+    database.close();
+    throw new Error("The database has movies seen by somebody who is not in PEOPLE: name both people there, then start again.");
+  }
+  transaction(database, () => {
+    database.exec(`ALTER TABLE watches RENAME TO old_watches; ${WATCHES}`);
+    const copy = database.prepare(`
+      INSERT INTO watches (movie_id, person, watched_on, rating, comment, added_by, created_at, updated_at)
+      SELECT movie_id, ?1, watched_on, rating, comment, ?1, created_at, updated_at FROM old_watches WHERE username = ?2
+    `);
+    PEOPLE.forEach((person, index) => copy.run(person, usernames[index] ?? ""));
+    database.exec("DROP TABLE old_watches; DROP TABLE people;");
+  });
 }
 
 export function transaction(database, work) {
@@ -117,11 +149,10 @@ export function setState(database, key, value) {
   `).run(key, String(value));
 }
 
-export function addPerson(database, username, now) {
-  database.prepare("INSERT OR IGNORE INTO people (username, created_at) VALUES (?, ?)").run(username, now);
+export function listPeople(database) {
+  return database.prepare("SELECT id, name FROM people ORDER BY id").all();
 }
 
-export function listPeople(database) {
-  return database.prepare("SELECT username FROM people ORDER BY created_at, username").all()
-    .map(({ username }) => ({ username, name: username.charAt(0).toUpperCase() + username.slice(1) }));
+export function renamePerson(database, id, name) {
+  database.prepare("UPDATE people SET name = ? WHERE id = ?").run(name, id);
 }

@@ -3,7 +3,7 @@ const VIEWS = ["discover", "foryou", "watched"];
 const LISTS = [["all", "All"], ["theatres", "In theatres"], ["new", "New"], ["classics", "Classics"]];
 const TONES = { positive: "sounds positive", negative: "sounds negative", neutral: null };
 
-let me = null;
+let me = null; // me.person: "user1" or "user2"; null can only look
 let people = [];
 let sources = new Map();
 let view = "discover";
@@ -12,7 +12,7 @@ let online = false; // showing results from TMDB's own search
 let loading = 0; // number of the latest request: answers to older ones are ignored
 let current = null; // movie open in the dialog
 let stars = null;
-const state = { list: "all", audience: "me", watchedBy: "someone" };
+const state = { list: "all", audience: "everyone", watchedBy: "someone" };
 
 async function request(path, { method = "GET", body } = {}) {
   const response = await fetch(path, {
@@ -42,9 +42,7 @@ function showMessage(element, text) {
   element.hidden = !text;
 }
 
-const nameOf = (username) => username === me.username ? "You" : people.find((person) => person.username === username)?.name ?? username;
-const others = () => people.filter(({ username }) => username !== me.username);
-const everyone = () => people.length === 2 ? "Both of you" : "All of you";
+const nameOf = (person) => people.find(({ id }) => id === person).name;
 const year = (movie) => movie.releaseDate?.slice(0, 4) ?? "";
 const starText = (rating) => "★".repeat(rating) + "☆".repeat(5 - rating);
 const joinNames = (names) => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
@@ -87,14 +85,14 @@ function options(select, entries) {
 }
 
 function watchMark(watch) {
-  const mark = make("span", "watch-mark", `${nameOf(watch.username)} ${watch.rating ? `${watch.rating}★` : "✓"}`);
-  mark.title = `${nameOf(watch.username)}: seen${watch.rating ? `, ${watch.rating} of 5 stars` : ""}`;
+  const mark = make("span", "watch-mark", `${nameOf(watch.person)} ${watch.rating ? `${watch.rating}★` : "✓"}`);
+  mark.title = `${nameOf(watch.person)}: seen${watch.rating ? `, ${watch.rating} of 5 stars` : ""}`;
   return mark;
 }
 
 function reasonText(movie) {
-  return movie.reasons.map(({ username, liked, shared }) =>
-    `${username === me.username ? "You" : nameOf(username)} liked ${liked}: ${shared.join(", ")}`);
+  return movie.reasons.map(({ person, liked, shared }) =>
+    `${nameOf(person)} liked ${liked}: ${shared.join(", ")}`);
 }
 
 function card(movie) {
@@ -165,7 +163,7 @@ async function load({ append = false } = {}) {
     else if (view === "foryou") {
       $("result-count").textContent = data.basedOn
         ? `Based on ${data.basedOn} ${data.basedOn === 1 ? "viewing" : "viewings"}. Rate more movies to sharpen the list.`
-        : "Best rated movies for now: rate a few you have seen to get your own suggestions.";
+        : "Best rated movies for now: the suggestions start with the first movie rated.";
     } else $("result-count").textContent = `${data.total.toLocaleString()} ${data.total === 1 ? "movie" : "movies"}`;
     const text = $("search").value.trim();
     $("search-online").hidden = view !== "discover" || !text;
@@ -206,8 +204,8 @@ function showView() {
     else link.removeAttribute("aria-current");
   }
   $("list-chips").hidden = view !== "discover";
-  $("audience-chips").hidden = view !== "foryou" || people.length < 2;
-  $("watched-chips").hidden = view !== "watched" || people.length < 2;
+  $("audience-chips").hidden = view !== "foryou";
+  $("watched-chips").hidden = view !== "watched";
   $("seen-label").hidden = view !== "discover";
   $("sort-label").hidden = view !== "discover";
   load();
@@ -231,39 +229,41 @@ function drawStars() {
 }
 
 function drawSeen() {
-  const seen = new Set(current.watches.map(({ username }) => username));
-  const ordered = [...people.filter(({ username }) => username === me.username), ...others()];
-  const buttons = ordered.map(({ username }) => {
-    const watch = current.watches.find((entry) => entry.username === username);
-    const button = make("button", "chip", `${seen.has(username) ? "✓ " : ""}${nameOf(username)}`);
+  const watchOf = (person) => current.watches.find((watch) => watch.person === person);
+  const buttons = people.map(({ id, name }) => {
+    const watch = watchOf(id);
+    const button = make("button", "chip", `${watch ? "✓ " : ""}${name}`);
     button.type = "button";
-    button.setAttribute("aria-pressed", String(seen.has(username)));
-    const reviewed = watch && (watch.rating !== null || watch.comment);
-    if (username !== me.username && reviewed) {
-      button.disabled = true;
-      button.title = "They rated it: only they can take it off their list.";
-    }
+    button.setAttribute("aria-pressed", String(Boolean(watch)));
+    // For the other person: only a movie seen together, and only undoing my own mark.
+    const refused = !me.person ? "Your certificate is not linked to one of the two people: you can only look."
+      : id === me.person ? ""
+        : watch ? (watch.addedBy === me.person ? "" : `Only ${name} can take it off their list.`)
+          : watchOf(me.person) ? "" : `Only ${name} can say they saw it alone. Choose “Both” if you saw it together.`;
+    button.disabled = Boolean(refused);
+    button.title = refused;
     button.addEventListener("click", () => {
-      if (username === me.username && reviewed &&
+      if (id === me.person && watch && (watch.rating !== null || watch.comment) &&
           !confirm("Take this movie off your list? Your rating and comment are deleted.")) return;
-      changeWatch([username], !seen.has(username));
+      changeWatch([id], !watch);
     });
     return button;
   });
-  const missing = people.filter(({ username }) => !seen.has(username)).map(({ username }) => username);
-  if (people.length > 1 && missing.length === people.length) {
-    const both = make("button", "chip", everyone());
+  if (me.person && current.watches.length === 0) {
+    const both = make("button", "chip", "Both");
     both.type = "button";
     both.setAttribute("aria-pressed", "false");
-    both.addEventListener("click", () => changeWatch(missing, true));
+    // Mine first: the other person can only be added to a movie I have seen too.
+    both.addEventListener("click", () =>
+      changeWatch(people.map(({ id }) => id).sort((a, b) => (b === me.person) - (a === me.person)), true));
     buttons.push(both);
   }
   $("seen-chips").replaceChildren(...buttons);
 
-  $("other-reviews").replaceChildren(...current.watches.filter(({ username }) => username !== me.username).map((watch) => {
+  $("other-reviews").replaceChildren(...current.watches.filter(({ person }) => person !== me.person).map((watch) => {
     const box = make("div", "review");
     const facts = [watch.watchedOn ? `seen ${dateText(watch.watchedOn)}` : "seen", watch.tone && TONES[watch.tone]].filter(Boolean);
-    const line = make("p", "", `${nameOf(watch.username)} `);
+    const line = make("p", "", `${nameOf(watch.person)} `);
     if (watch.rating) {
       const rating = make("span", "stars-text", starText(watch.rating));
       rating.setAttribute("role", "img");
@@ -278,7 +278,10 @@ function drawSeen() {
 }
 
 function fillReview() {
-  const mine = current.watches.find(({ username }) => username === me.username);
+  $("review").hidden = !me.person;
+  if (!me.person) return;
+  $("review-heading").textContent = `Rating by ${nameOf(me.person)}`;
+  const mine = current.watches.find(({ person }) => person === me.person);
   stars = mine?.rating ?? null;
   $("watched-on").value = mine?.watchedOn ?? "";
   $("watched-on").max = today();
@@ -347,27 +350,27 @@ async function send(work, done) {
 
 let changed = false;
 
-const watchUrl = (id, username) => `/api/movies/${id}/watches/${username}`;
+const watchUrl = (id, person) => `/api/movies/${id}/watches/${person}`;
 const review = () => ({ watchedOn: $("watched-on").value || null, rating: stars, comment: $("comment").value });
 
-function changeWatch(usernames, seen) {
+function changeWatch(persons, seen) {
   const own = review();
   return send(async (id) => {
     let movie = null;
-    for (const username of usernames) {
-      const body = username === me.username ? own : { watchedOn: own.watchedOn };
-      ({ movie } = await request(watchUrl(id, username), seen ? { method: "PUT", body } : { method: "DELETE" }));
+    for (const person of persons) {
+      const body = person === me.person ? own : { watchedOn: own.watchedOn };
+      ({ movie } = await request(watchUrl(id, person), seen ? { method: "PUT", body } : { method: "DELETE" }));
     }
     return movie;
   }, () => {
-    if (usernames.includes(me.username)) fillReview();
+    if (persons.includes(me.person)) fillReview();
   });
 }
 
 $("review").addEventListener("submit", (event) => {
   event.preventDefault();
   const body = review();
-  send(async (id) => (await request(watchUrl(id, me.username), { method: "PUT", body })).movie, () => {
+  send(async (id) => (await request(watchUrl(id, me.person), { method: "PUT", body })).movie, () => {
     fillReview();
     $("review-status").textContent = `Saved. ${$("review-status").textContent}`;
   });
@@ -460,21 +463,45 @@ async function start() {
     $("filters").hidden = true;
     return;
   }
-  const both = people.length === 2 ? "both of you" : "all of you";
-  options($("seen"), [
-    ["any", "Seen or not"],
-    [`not:${me.username}`, "Not seen by you"],
-    [`by:${me.username}`, "Seen by you"],
-    ...others().flatMap(({ username, name }) => [[`not:${username}`, `Not seen by ${name}`], [`by:${username}`, `Seen by ${name}`]]),
-    ...(people.length > 1 ? [["nobody", "Not seen by anyone"], ["everyone", `Seen by ${both}`]] : [])
-  ]);
+  state.audience = me.person ?? "everyone";
   chips($("list-chips"), LISTS, state.list, (value) => { state.list = value; load(); });
-  chips($("audience-chips"), [["me", "For you"], ["everyone", `For ${both}`]], state.audience,
-    (value) => { state.audience = value; load(); });
-  chips($("watched-chips"), [["someone", "Anyone"], [`by:${me.username}`, "You"],
-    ...others().map(({ username, name }) => [`by:${username}`, name]), ["everyone", everyone()]], state.watchedBy,
-  (value) => { state.watchedBy = value; load(); });
+  drawNames();
   showView();
 }
+
+// Everything that shows the two names, outside the list and the movie.
+function drawNames() {
+  options($("seen"), [
+    ["any", "Seen or not"],
+    ...people.flatMap(({ id, name }) => [[`not:${id}`, `Not seen by ${name}`], [`by:${id}`, `Seen by ${name}`]]),
+    ["nobody", "Not seen by anyone"],
+    ["everyone", "Seen by both"]
+  ]);
+  chips($("audience-chips"), [...people.map(({ id, name }) => [id, `For ${name}`]), ["everyone", "For both"]],
+    state.audience, (value) => { state.audience = value; load(); });
+  chips($("watched-chips"), [["someone", "Anyone"], ...people.map(({ id, name }) => [`by:${id}`, name]), ["everyone", "Both"]],
+    state.watchedBy, (value) => { state.watchedBy = value; load(); });
+  $("edit-name").hidden = !me.person;
+  if (me.person) $("edit-name").textContent = `${nameOf(me.person)} ✎`;
+}
+
+$("edit-name").addEventListener("click", () => {
+  $("name").value = nameOf(me.person);
+  showMessage($("name-error"), "");
+  $("names").showModal();
+  $("name").select();
+});
+$("names-cancel").addEventListener("click", () => $("names").close());
+$("names-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    ({ people } = await request(`/api/people/${me.person}`, { method: "PUT", body: { name: $("name").value } }));
+    $("names").close();
+    drawNames();
+    load();
+  } catch (error) {
+    showMessage($("name-error"), error.message);
+  }
+});
 
 start();

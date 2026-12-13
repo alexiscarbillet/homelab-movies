@@ -11,7 +11,13 @@ Canada, say who has seen what, rate it, and get suggestions. Plain Node 24, SQLi
   searched on TMDB.
 - **Watched**: each person marks a movie as seen, for themselves or for both, then gives their own
   rating from 1 to 5 stars and a comment.
-- **For you**: suggestions for one person or for both, with the reason.
+- **Suggestions**: for one person or for both, with the reason.
+
+There are two people, "User 1" and "User 2" until they change their name with the button in the
+header. The names are stored in SQLite, not in the code. `PEOPLE` links them to certificates. Each
+person changes only what is theirs, and the server checks it: nobody rates, comments or renames for
+the other one, says the other one saw a movie alone, or takes a movie off the other one's list,
+except to undo a mark they added themselves. Anybody else with a certificate can only look.
 
 ## Suggestions
 
@@ -44,7 +50,7 @@ npm test                                                             # no networ
 | Variable | Meaning |
 | --- | --- |
 | `TMDB_TOKEN` | TMDB "API Read Access Token". Without it the app runs but the catalogue is not updated. |
-| `PEOPLE` | Names of the household, as on their certificates. Others are added at their first visit. |
+| `PEOPLE` | Certificate names of user 1 and user 2, in that order: `alice,bob` |
 | `DB_PATH` | SQLite file (`data/movies.sqlite`) |
 | `POSTER_CACHE_DIR` | Poster cache, up to 400 MB; can be deleted at any time |
 | `METRICS_PORT` | Serve `/metrics` on its own port |

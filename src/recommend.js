@@ -29,10 +29,10 @@ const FEATURES = `
 const key = (kind, name) => `${kind}:${name}`;
 
 // Feature -> sum of liking of the seen movies that have it, and how many they are.
-function buildProfile(database, username) {
+function buildProfile(database, person) {
   const seen = database.prepare(`
-    SELECT movie_id, title, rating, comment FROM watches JOIN movies ON movies.id = movie_id WHERE username = ?
-  `).all(username);
+    SELECT movie_id, title, rating, comment FROM watches JOIN movies ON movies.id = movie_id WHERE person = ?
+  `).all(person);
   const featuresOf = database.prepare(FEATURES);
   const profile = new Map();
   const liked = [];
@@ -88,21 +88,21 @@ function explain(features, { liked, points }) {
   return { liked: best.title, shared };
 }
 
-// Movies none of `usernames` has seen, best first: [{ id, reasons: [{ username, liked, shared }] }].
-export function recommend(database, { usernames, genre = null, source = null, limit = 30 }) {
+// Movies none of `people` has seen, best first: [{ id, reasons: [{ person, liked, shared }] }].
+export function recommend(database, { people, genre = null, source = null, limit = 30 }) {
   const total = Math.max(2, database.prepare("SELECT COUNT(*) AS count FROM movies").get().count);
-  const tastes = usernames
-    .map((username) => ({ username, ...buildProfile(database, username) }))
+  const tastes = people
+    .map((person) => ({ person, ...buildProfile(database, person) }))
     .filter(({ seen }) => seen > 0)
     .map((taste) => ({ ...taste, ...scoreMovies(database, taste.profile, total) }));
-  const holes = usernames.map(() => "?").join(", ");
+  const holes = people.map(() => "?").join(", ");
   const candidates = database.prepare(`
     SELECT id, ${WEIGHTED_RATING} AS quality FROM movies
     WHERE vote_count >= ${MIN_VOTES} AND poster IS NOT NULL
-      AND id NOT IN (SELECT movie_id FROM watches WHERE username IN (${holes}))
+      AND id NOT IN (SELECT movie_id FROM watches WHERE person IN (${holes}))
       AND (? IS NULL OR id IN (SELECT movie_id FROM movie_genres WHERE genre_id = ?))
       AND (? IS NULL OR id IN (SELECT movie_id FROM availability WHERE source = ?))
-  `).all(...usernames, genre, genre, source, source);
+  `).all(...people, genre, genre, source, source);
 
   // For several people, the least happy one counts as much as the average of all.
   const ranked = candidates.map(({ id, quality }) => {
@@ -117,7 +117,7 @@ export function recommend(database, { usernames, genre = null, source = null, li
     const features = tastes.length ? featuresOf.all(id) : [];
     const reasons = tastes.flatMap((taste) => {
       const reason = explain(features, taste);
-      return reason ? [{ username: taste.username, ...reason }] : [];
+      return reason ? [{ person: taste.person, ...reason }] : [];
     });
     return { id, reasons };
   });

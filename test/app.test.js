@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { startApp, titles } from "./helpers.js";
+import { createDatabase, listPeople } from "../src/database.js";
+import { as, personal, startApp, titles } from "./helpers.js";
 
-const watch = (call, id, username, body = {}) => call(`/api/movies/${id}/watches/${username}`, { method: "PUT", body });
+const watch = (call, id, person, body = {}) => call(`/api/movies/${id}/watches/${person}`, { method: "PUT", body });
 
 test("discover: theatres, new, classics, services, categories and search", async (t) => {
   const { alice } = await startApp(t);
@@ -35,53 +39,105 @@ test("one movie has its details, also before the background update reached it", 
 
 test("seen by one or both, with the filters", async (t) => {
   const { alice, bob } = await startApp(t);
-  assert.equal((await watch(alice, 1, "alice", { watchedOn: "2026-12-01", rating: 5, comment: " Great " })).status, 200);
-  assert.equal((await watch(alice, 1, "bob", { watchedOn: "2026-12-01" })).status, 200);
-  assert.equal((await watch(bob, 2, "bob", { rating: 2 })).status, 200);
+  assert.equal((await watch(alice, 1, "user1", { watchedOn: "2026-12-01", rating: 5, comment: " Great " })).status, 200);
+  assert.equal((await watch(alice, 1, "user2", { watchedOn: "2026-12-01" })).status, 200);
+  assert.equal((await watch(bob, 2, "user2", { rating: 2 })).status, 200);
   const { movie } = (await bob("/api/movies/1")).body;
   assert.deepEqual(movie.watches, [
-    { username: "alice", watchedOn: "2026-12-01", rating: 5, comment: "Great", tone: "positive" },
-    { username: "bob", watchedOn: "2026-12-01", rating: null, comment: "", tone: null }
+    { person: "user1", watchedOn: "2026-12-01", rating: 5, comment: "Great", addedBy: "user1", tone: "positive" },
+    { person: "user2", watchedOn: "2026-12-01", rating: null, comment: "", addedBy: "user1", tone: null }
   ]);
   const seen = async (value) => titles(await alice(`/api/movies?sort=title&seen=${value}`));
   assert.deepEqual(await seen("everyone"), ["Alien"]);
   assert.deepEqual(await seen("someone"), ["Alien", "Blade Runner"]);
-  assert.deepEqual(await seen("by:alice"), ["Alien"]);
-  assert.equal((await seen("not:alice")).includes("Blade Runner"), true);
+  assert.deepEqual(await seen("by:user1"), ["Alien"]);
+  assert.equal((await seen("not:user1")).includes("Blade Runner"), true);
   assert.equal((await seen("nobody")).length, 7);
 });
 
-test("a rating or comment belongs to its author", async (t) => {
-  const { alice, bob } = await startApp(t);
-  const refused = await watch(alice, 1, "bob", { rating: 1 });
-  assert.equal(refused.status, 403);
-  await watch(bob, 1, "bob", { rating: 4, comment: "Nice", watchedOn: "2026-01-02" });
-  // Marking it again for bob keeps his review; removing it is refused, except by bob.
-  const kept = await watch(alice, 1, "bob", { watchedOn: "2026-12-12" });
-  assert.deepEqual([kept.body.movie.watches[0].rating, kept.body.movie.watches[0].watchedOn], [4, "2026-01-02"]);
-  assert.equal((await alice("/api/movies/1/watches/bob", { method: "DELETE" })).status, 409);
-  assert.deepEqual((await bob("/api/movies/1/watches/bob", { method: "DELETE" })).body.movie.watches, []);
-  // A plain mark can be undone by either.
-  await watch(alice, 1, "bob");
-  assert.equal((await alice("/api/movies/1/watches/bob", { method: "DELETE" })).status, 200);
+test("each person changes only their own list and what they added for both", async (t) => {
+  const { alice, bob, base } = await startApp(t);
+  const remove = async (call, person) => (await call(`/api/movies/1/watches/${person}`, { method: "DELETE" })).status;
+  // alice cannot rate for bob, nor say he saw it alone.
+  assert.equal((await watch(alice, 1, "user2", { rating: 1 })).status, 403);
+  assert.equal((await watch(alice, 1, "user2")).status, 403);
+
+  // Seen together: alice adds both and rates hers; she can undo the mark she added for bob.
+  await watch(alice, 1, "user1", { rating: 5 });
+  assert.equal((await watch(alice, 1, "user2", { rating: 1 })).status, 403);
+  assert.equal((await watch(alice, 1, "user2")).status, 200);
+  assert.equal(await remove(alice, "user2"), 200);
+
+  // Once bob saved something himself, it is his.
+  await watch(alice, 1, "user2");
+  await watch(bob, 1, "user2", { rating: 4, comment: "Nice", watchedOn: "2026-01-02" });
+  const kept = (await watch(alice, 1, "user2", { watchedOn: "2026-12-12" })).body.movie.watches[1];
+  assert.deepEqual([kept.rating, kept.watchedOn], [4, "2026-01-02"]);
+  assert.equal(await remove(alice, "user2"), 403);
+  assert.equal(await remove(bob, "user1"), 403);
+  assert.equal(await remove(bob, "user2"), 200);
+
+  // Somebody else only looks.
+  const carol = as(base, personal("admin", "carol"));
+  assert.equal((await carol("/api/me")).body.user.person, null);
+  assert.equal((await carol("/api/movies/1")).body.movie.watches.length, 1);
+  assert.equal((await carol("/api/recommendations")).body.basedOn, 1);
+  assert.equal((await watch(carol, 1, "user1", { rating: 1 })).status, 403);
+  assert.equal(await remove(carol, "user1"), 403);
+});
+
+test("each person changes their own name", async (t) => {
+  const { alice, bob } = await startApp(t, { synced: false });
+  const rename = (call, person, name) => call(`/api/people/${person}`, { method: "PUT", body: { name } });
+  assert.deepEqual((await alice("/api/me")).body.people, [{ id: "user1", name: "User 1" }, { id: "user2", name: "User 2" }]);
+  assert.equal((await rename(alice, "user2", "Eve")).status, 403);
+  assert.deepEqual((await rename(bob, "user2", "  Sam   Lee ")).body.people[1], { id: "user2", name: "Sam Lee" });
+  for (const name of ["", " ", "x".repeat(41), "<b>", 7]) assert.equal((await rename(bob, "user2", name)).status, 400);
+});
+
+test("a database with certificate names becomes user1 and user2, keeping what was seen", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "movies-old-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const dbPath = join(directory, "movies.sqlite");
+  const old = createDatabase(dbPath);
+  old.exec(`
+    DROP TABLE watches; DROP TABLE people;
+    CREATE TABLE people (username TEXT PRIMARY KEY, created_at TEXT NOT NULL) STRICT;
+    CREATE TABLE watches (movie_id INTEGER NOT NULL REFERENCES movies(id), username TEXT NOT NULL REFERENCES people(username),
+      watched_on TEXT, rating INTEGER CHECK (rating BETWEEN 1 AND 5), comment TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (movie_id, username)) STRICT;
+    CREATE INDEX watches_username_idx ON watches(username);
+    INSERT INTO movies (id, title, original_title, updated_at) VALUES (1, 'Alien', 'Alien', '2026-12-13');
+    INSERT INTO people VALUES ('alice', '2026-12-13'), ('bob', '2026-12-13');
+    INSERT INTO watches VALUES (1, 'bob', '2026-12-01', 4, 'Nice', '2026-12-13', '2026-12-13');
+  `);
+  old.close();
+  assert.throws(() => createDatabase(dbPath, ["alice"]), /PEOPLE/);
+  for (let start = 0; start < 2; start += 1) {
+    const database = createDatabase(dbPath, ["alice", "bob"]);
+    assert.deepEqual({ ...database.prepare("SELECT person, watched_on, rating, comment, added_by FROM watches").get() },
+      { person: "user2", watched_on: "2026-12-01", rating: 4, comment: "Nice", added_by: "user2" });
+    assert.deepEqual(listPeople(database).map(({ name }) => name), ["User 1", "User 2"]);
+    database.close();
+  }
 });
 
 test("bad input is refused", async (t) => {
   const { alice } = await startApp(t);
   for (const body of [{ rating: 0 }, { rating: 6 }, { rating: 2.5 }, { rating: "4" }, { watchedOn: "2026-02-30" },
     { watchedOn: "2027-01-01" }, { watchedOn: 5 }, { comment: "x".repeat(2001) }, { comment: 1 }]) {
-    assert.equal((await watch(alice, 1, "alice", body)).status, 400, JSON.stringify(body).slice(0, 40));
+    assert.equal((await watch(alice, 1, "user1", body)).status, 400, JSON.stringify(body).slice(0, 40));
   }
-  assert.equal((await watch(alice, 999, "alice")).status, 404);
+  assert.equal((await watch(alice, 999, "user1")).status, 404);
   assert.equal((await watch(alice, 1, "eve")).status, 404);
-  assert.equal((await alice("/api/movies/1/watches/alice", { method: "PUT", body: {}, action: false })).status, 403);
+  assert.equal((await alice("/api/movies/1/watches/user1", { method: "PUT", body: {}, action: false })).status, 403);
 });
 
 test("the search on TMDB adds movies the catalogue does not have", async (t) => {
   const { alice } = await startApp(t);
   assert.deepEqual(titles(await alice("/api/movies?q=gem")), []);
   assert.deepEqual(titles(await alice("/api/search", { method: "POST", body: { query: "gem" } })), ["Unknown Gem"]);
-  assert.equal((await watch(alice, 50, "alice", { rating: 4 })).status, 200);
+  assert.equal((await watch(alice, 50, "user1", { rating: 4 })).status, 200);
   assert.equal((await alice("/api/search", { method: "POST", body: { query: " " } })).status, 400);
 });
 
@@ -94,18 +150,18 @@ test("recommendations follow the ratings and say why", async (t) => {
   assert.equal(cold.movies[0].title, "Interstellar");
   assert.equal(cold.movies.some(({ title }) => title === "Obscure Thing"), false);
 
-  await watch(alice, 1, "alice", { rating: 5, comment: "Loved the android" });
-  await watch(alice, 6, "alice", { rating: 1, comment: "Boring" });
+  await watch(alice, 1, "user1", { rating: 5, comment: "Loved the android" });
+  await watch(alice, 6, "user1", { rating: 1, comment: "Boring" });
   const mine = await suggest(alice);
   assert.deepEqual(mine.movies.slice(0, 2).map(({ title }) => title).sort(), ["Blade Runner", "Prometheus"]);
   assert.equal(mine.movies.at(-1).title, "You've Got Mail");
-  assert.deepEqual(mine.movies[0].reasons[0].username, "alice");
+  assert.deepEqual(mine.movies[0].reasons[0].person, "user1");
   assert.equal(mine.movies[0].reasons[0].liked, "Alien");
   assert.equal(mine.movies[0].reasons[0].shared.includes("Ridley Scott"), true);
   assert.equal(mine.movies.some(({ id }) => id === 1), false);
 
   // For both: what one of them already saw is out, and the less happy one counts.
-  await watch(bob, 5, "bob", { rating: 5 });
+  await watch(bob, 5, "user2", { rating: 5 });
   const bobs = await suggest(bob);
   assert.equal(["Sleepless in Seattle", "Brand New Comedy"].includes(bobs.movies[0].title), true);
   const both = await suggest(bob, "for=everyone");
