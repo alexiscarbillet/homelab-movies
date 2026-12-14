@@ -58,7 +58,7 @@ npm test                                                             # no networ
 | `TMDB_TOKEN` | TMDB "API Read Access Token". Without it the app runs but the catalogue is not updated. |
 | `PEOPLE` | Certificate names of user 1 and user 2, in that order: `alice,bob` |
 | `DB_PATH` | SQLite file (`data/movies.sqlite`) |
-| `POSTER_CACHE_DIR` | Poster cache, up to 400 MB; can be deleted at any time |
+| `POSTER_CACHE_DIR` | Poster cache, up to 400 MB and 5 months per poster; can be deleted at any time |
 | `METRICS_PORT` | Serve `/metrics` on its own port |
 | `IDENTITY_REQUIRED`, `DEV_IDENTITY` | Sign-in by certificate, see `src/identity.js` |
 
