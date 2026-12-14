@@ -10,6 +10,7 @@ let view = "discover";
 let page = 1;
 let online = false; // showing results from TMDB's own search
 let loading = 0; // number of the latest request: answers to older ones are ignored
+let showingHidden = false; // in the suggestions: the movies I am not interested in
 let current = null; // movie open in the dialog
 let stars = null;
 const state = { list: "all", audience: "everyone", watchedBy: "someone" };
@@ -119,6 +120,70 @@ function card(movie) {
   return item;
 }
 
+// "Not interested", under a suggestion. The place stays, with a way back.
+function dismissible(movie) {
+  const item = card(movie);
+  const button = make("button", "dismiss", "Not interested");
+  button.type = "button";
+  button.setAttribute("aria-label", `Not interested in ${movie.title}`);
+  button.addEventListener("click", async () => {
+    if (!await dismiss(movie.id, true)) return;
+    const gone = make("li", "dismissed");
+    const undo = make("button", "button", "Undo");
+    undo.type = "button";
+    undo.addEventListener("click", async () => {
+      if (await dismiss(movie.id, false)) gone.replaceWith(dismissible(movie));
+    });
+    gone.append(make("p", "", `${movie.title} will not be suggested to you again.`), undo);
+    item.replaceWith(gone);
+    undo.focus();
+  });
+  item.append(button);
+  return item;
+}
+
+async function dismiss(id, hide) {
+  showMessage($("page-error"), "");
+  try {
+    const { dismissed } = await request(`/api/movies/${id}/dismissal`, { method: hide ? "PUT" : "DELETE" });
+    drawHidden(dismissed);
+    return true;
+  } catch (error) {
+    showMessage($("page-error"), error.message);
+    return false;
+  }
+}
+
+function drawHidden(count) {
+  $("hidden-movies").hidden = view !== "foryou" || (count === 0 && !showingHidden);
+  $("show-hidden").textContent = showingHidden ? "Back to the suggestions"
+    : `${count} ${count === 1 ? "movie" : "movies"} you are not interested in`;
+}
+
+async function showHidden() {
+  const id = ++loading;
+  try {
+    const { movies } = await request("/api/dismissals");
+    if (id !== loading) return;
+    showingHidden = true;
+    drawHidden(movies.length);
+    $("result-count").textContent = "Not suggested to you.";
+    $("grid").replaceChildren(...movies.map((movie) => {
+      const item = card(movie);
+      const button = make("button", "dismiss", "Suggest it again");
+      button.type = "button";
+      button.setAttribute("aria-label", `Suggest ${movie.title} again`);
+      button.addEventListener("click", async () => {
+        if (await dismiss(movie.id, false)) item.remove();
+      });
+      item.append(button);
+      return item;
+    }));
+  } catch (error) {
+    if (id === loading) showMessage($("page-error"), error.message);
+  }
+}
+
 function query() {
   const params = new URLSearchParams();
   if ($("genre").value) params.set("genre", $("genre").value);
@@ -149,13 +214,17 @@ function emptyText() {
 async function load({ append = false } = {}) {
   const id = ++loading;
   online = false;
+  showingHidden = false;
   if (!append) page = 1;
   $("more").disabled = true;
   showMessage($("page-error"), "");
   try {
     const data = await request(query());
     if (id !== loading) return;
-    const cards = data.movies.map(card);
+    // Only in my own suggestions or ours: what the other person is offered is theirs to refuse.
+    const mine = view === "foryou" && me.person && [me.person, "everyone"].includes(state.audience);
+    const cards = data.movies.map(mine ? dismissible : card);
+    drawHidden(data.dismissed ?? 0);
     if (append) $("grid").append(...cards);
     else $("grid").replaceChildren(...cards);
     $("more").hidden = view === "foryou" || data.page >= data.pages;
@@ -203,6 +272,7 @@ function showView() {
     if (link.dataset.view === view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  $("page-title").textContent = { discover: "Discover movies", foryou: "Movie suggestions", watched: "Movies we have seen" }[view];
   $("list-chips").hidden = view !== "discover";
   $("audience-chips").hidden = view !== "foryou";
   $("watched-chips").hidden = view !== "watched";
@@ -349,6 +419,7 @@ async function send(work, done) {
 }
 
 let changed = false;
+$("show-hidden").addEventListener("click", () => (showingHidden ? load() : showHidden()));
 
 const watchUrl = (id, person) => `/api/movies/${id}/watches/${person}`;
 const review = () => ({ watchedOn: $("watched-on").value || null, rating: stars, comment: $("comment").value });

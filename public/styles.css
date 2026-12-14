@@ -180,6 +180,12 @@ label span { color: var(--muted); font-size: 13px; }
 .watch-marks { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .watch-mark, .stars-text { color: var(--accent); }
 .reason { margin-top: 2px; color: var(--muted); font-size: 13px; }
+.dismiss { min-height: 40px; margin-top: 6px; padding: 0 14px; border: 1px solid var(--line); border-radius: 20px; background: none; color: var(--muted); font-size: 13px; }
+.dismiss:hover { border-color: var(--accent); color: inherit; }
+.dismissed { display: grid; align-content: center; justify-items: center; gap: 10px; min-height: 250px; padding: 14px; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center; }
+.dismissed p { margin: 0; }
+.hidden-movies { margin: -6px 0 14px; }
+.hidden-movies button { min-height: 40px; }
 .after-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 30px 0; }
 
 .credits {

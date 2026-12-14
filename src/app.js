@@ -379,6 +379,25 @@ export function createApp({
     return sendMovie(response, id);
   }
 
+  // "Not interested": each person for themselves. It only hides the movie from suggestions.
+  function changeDismissal(request, response, identity, id) {
+    requireBrowserAction(request);
+    const me = personOf(identity);
+    if (!me) forbid(identity, "dismissal.write", new URL(request.url, "http://localhost").pathname, NOT_LINKED);
+    if (!database.prepare("SELECT 1 FROM movies WHERE id = ?").get(id)) throw new HttpError(404, "Movie not found.");
+    if (request.method === "PUT") {
+      database.prepare("INSERT OR IGNORE INTO dismissals (movie_id, person, created_at) VALUES (?, ?, ?)")
+        .run(id, me, clock().toISOString());
+    } else {
+      database.prepare("DELETE FROM dismissals WHERE movie_id = ? AND person = ?").run(id, me);
+    }
+    return sendJson(response, 200, { dismissed: dismissedBy(me).length });
+  }
+
+  const dismissedBy = (person) => database.prepare(`
+    SELECT movie_id AS id FROM dismissals WHERE person = ? ORDER BY created_at DESC, movie_id
+  `).all(person).map(({ id }) => id);
+
   async function handleApi(request, response, url, identity) {
     const { pathname, searchParams } = url;
     const route = `${request.method} ${pathname}`;
@@ -409,7 +428,7 @@ export function createApp({
         "Choose who it is for.");
       const people = audience === "everyone" ? PEOPLE : [audience];
       const start = performance.now();
-      const results = recommend(database, { people, genre, source });
+      const results = recommend(database, { people, genre, source, now: clock() });
       recommendSeconds = (performance.now() - start) / 1000;
       const movies = getMovies(database, results.map(({ id }) => id));
       const basedOn = database.prepare(`
@@ -417,8 +436,13 @@ export function createApp({
       `).get(...people).count;
       return sendJson(response, 200, {
         basedOn,
+        dismissed: personOf(identity) ? dismissedBy(personOf(identity)).length : 0,
         movies: movies.map((movie, index) => ({ ...movie, reasons: results[index].reasons }))
       });
+    }
+    if (route === "GET /api/dismissals") {
+      const me = personOf(identity);
+      return sendJson(response, 200, { movies: me ? getMovies(database, dismissedBy(me)) : [] });
     }
     if (route === "POST /api/search") {
       // Any movie TMDB knows, for those the catalogue does not have yet.
@@ -460,6 +484,10 @@ export function createApp({
         ]);
       }
       return sendMovie(response, id);
+    }
+    const dismissal = pathname.match(/^\/api\/movies\/(\d{1,10})\/dismissal$/);
+    if (dismissal && ["PUT", "DELETE"].includes(request.method)) {
+      return changeDismissal(request, response, identity, Number(dismissal[1]));
     }
     const watch = pathname.match(/^\/api\/movies\/(\d{1,10})\/watches\/(user[12])$/);
     if (watch && ["PUT", "DELETE"].includes(request.method)) {

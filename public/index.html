@@ -34,6 +34,7 @@
     </header>
 
     <main>
+      <h1 class="sr-only" id="page-title">Movies</h1>
       <p class="notice" id="notice" role="status" hidden></p>
       <p class="page-error" id="page-error" role="alert" hidden></p>
 
@@ -58,6 +59,7 @@
       </div>
 
       <p class="result-count" id="result-count" role="status" aria-live="polite"></p>
+      <p class="hidden-movies" id="hidden-movies" hidden><button class="link-button" id="show-hidden" type="button"></button></p>
       <ul class="grid" id="grid"></ul>
       <div class="after-grid">
         <button class="button" id="more" type="button" hidden>Show more</button>

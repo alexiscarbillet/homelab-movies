@@ -9,6 +9,15 @@ const KIND_WEIGHT = { director: 1.5, genre: 1.2, cast: 0.8, keyword: 0.6, decade
 const RATING_POINTS = [-1, -0.6, 0.15, 0.7, 1];
 const MIN_VOTES = 50;
 
+// Tastes change: what was seen two years ago counts half as much as today, never less than a third.
+const HALF_LIFE_DAYS = 730;
+const OLDEST_WEIGHT = 1 / 3;
+
+// Variety: each suggestion already chosen with the same director or main cast costs a movie this
+// share of the gap between the best suggestion and the last one (the middle one of a short list).
+const SAME_DIRECTOR = 0.2;
+const SAME_CAST = 0.1;
+
 // Average that a few votes cannot push to the top: (v/(v+m))*R + (m/(v+m))*C.
 export const WEIGHTED_RATING = "((vote_count * vote_average + 500 * 6.5) / (vote_count + 500))";
 
@@ -28,16 +37,23 @@ const FEATURES = `
 
 const key = (kind, name) => `${kind}:${name}`;
 
-// Feature -> sum of liking of the seen movies that have it, and how many they are.
-function buildProfile(database, person) {
+function recency({ seen_on: seenOn }, now) {
+  const days = Math.max(0, (now - Date.parse(seenOn)) / 86400000);
+  return Math.max(OLDEST_WEIGHT, 0.5 ** (days / HALF_LIFE_DAYS));
+}
+
+// Feature -> sum of liking of the seen movies that have it, and how many they are, both weighted
+// by how recent they are.
+function buildProfile(database, person, now) {
   const seen = database.prepare(`
-    SELECT movie_id, title, rating, comment FROM watches JOIN movies ON movies.id = movie_id WHERE person = ?
+    SELECT movie_id, title, rating, comment, coalesce(watched_on, created_at) AS seen_on FROM watches JOIN movies ON movies.id = movie_id WHERE person = ?
   `).all(person);
   const featuresOf = database.prepare(FEATURES);
   const profile = new Map();
   const liked = [];
   for (const movie of seen) {
     const points = liking(movie);
+    const weight = recency(movie, now);
     const parts = clauses(movie.comment);
     const own = new Set();
     for (const { kind, name } of featuresOf.all(movie.movie_id)) {
@@ -45,8 +61,8 @@ function buildProfile(database, person) {
       const named = parts.find((part) => part.score !== 0 && mentions(part, name));
       const value = named ? 2 * named.score : points;
       const entry = profile.get(key(kind, name)) ?? { kind, name, sum: 0, count: 0 };
-      entry.sum += value;
-      entry.count += 1;
+      entry.sum += value * weight;
+      entry.count += weight;
       profile.set(key(kind, name), entry);
       if (value > 0) own.add(key(kind, name));
     }
@@ -88,11 +104,36 @@ function explain(features, { liked, points }) {
   return { liked: best.title, shared };
 }
 
-// Movies none of `people` has seen, best first: [{ id, reasons: [{ person, liked, shared }] }].
-export function recommend(database, { people, genre = null, source = null, limit = 30 }) {
+// The best of `ranked`, in order, without the same director or actors again and again.
+function varied(database, ranked, limit) {
+  if (ranked.length === 0) return [];
+  const credits = database.prepare(`
+    SELECT kind, name FROM movie_features
+    WHERE movie_id = ? AND (kind = 'director' OR (kind = 'cast' AND position < 3))
+  `);
+  const range = ranked[0].score - ranked[Math.min(limit, Math.ceil(ranked.length / 2)) - 1].score;
+  const pool = ranked.slice(0, limit * 4).map((movie) => ({ ...movie, credits: credits.all(movie.id) }));
+  const chosen = [];
+  const times = new Map();
+  const value = (movie) => movie.credits.reduce((score, { kind, name }) =>
+    score - (times.get(key(kind, name)) ?? 0) * range * (kind === "director" ? SAME_DIRECTOR : SAME_CAST), movie.score);
+  while (chosen.length < limit && pool.length > 0) {
+    let best = 0;
+    for (let index = 1; index < pool.length; index += 1) {
+      if (value(pool[index]) > value(pool[best])) best = index;
+    }
+    const [movie] = pool.splice(best, 1);
+    for (const { kind, name } of movie.credits) times.set(key(kind, name), (times.get(key(kind, name)) ?? 0) + 1);
+    chosen.push(movie);
+  }
+  return chosen;
+}
+
+// Movies none of `people` has seen or dismissed, best first: [{ id, reasons: [{ person, liked, shared }] }].
+export function recommend(database, { people, genre = null, source = null, limit = 30, now = new Date() }) {
   const total = Math.max(2, database.prepare("SELECT COUNT(*) AS count FROM movies").get().count);
   const tastes = people
-    .map((person) => ({ person, ...buildProfile(database, person) }))
+    .map((person) => ({ person, ...buildProfile(database, person, now.getTime()) }))
     .filter(({ seen }) => seen > 0)
     .map((taste) => ({ ...taste, ...scoreMovies(database, taste.profile, total) }));
   const holes = people.map(() => "?").join(", ");
@@ -100,17 +141,18 @@ export function recommend(database, { people, genre = null, source = null, limit
     SELECT id, ${WEIGHTED_RATING} AS quality FROM movies
     WHERE vote_count >= ${MIN_VOTES} AND poster IS NOT NULL
       AND id NOT IN (SELECT movie_id FROM watches WHERE person IN (${holes}))
+      AND id NOT IN (SELECT movie_id FROM dismissals WHERE person IN (${holes}))
       AND (? IS NULL OR id IN (SELECT movie_id FROM movie_genres WHERE genre_id = ?))
       AND (? IS NULL OR id IN (SELECT movie_id FROM availability WHERE source = ?))
-  `).all(...people, genre, genre, source, source);
+  `).all(...people, ...people, genre, genre, source, source);
 
   // For several people, the least happy one counts as much as the average of all.
-  const ranked = candidates.map(({ id, quality }) => {
+  const ranked = varied(database, candidates.map(({ id, quality }) => {
     const scores = tastes.map((taste) => taste.scores.get(id) ?? 0);
     const average = scores.reduce((sum, value) => sum + value, 0) / Math.max(1, scores.length);
     const taste = scores.length ? (average + Math.min(...scores)) / 2 : 0;
     return { id, score: taste + 0.15 * (quality - 6.5) };
-  }).sort((a, b) => b.score - a.score || a.id - b.id).slice(0, limit);
+  }).sort((a, b) => b.score - a.score || a.id - b.id), limit);
 
   const featuresOf = database.prepare(FEATURES);
   return ranked.map(({ id }) => {

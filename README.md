@@ -28,6 +28,12 @@ what they share with it. Rare things count more than common ones. A word list in
 name or theme mentioned in the comment counts double. For two people, the less happy one counts as
 much as the average.
 
+Recent movies count more: one seen two years ago counts half as much as one seen today, and never
+less than a third. A director or main actor already in the list moves the next movie with the same
+person down, so that one name does not fill it. **Not interested** hides a movie from the person's
+own suggestions and from the ones for both; it changes nothing for the other person, and the list of
+hidden movies at the top of the suggestions brings it back.
+
 ## Movie data
 
 Titles, ratings and posters come from [TMDB](https://www.themoviedb.org), streaming availability

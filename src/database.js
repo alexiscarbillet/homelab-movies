@@ -91,6 +91,14 @@ export function createDatabase(dbPath = defaultDatabasePath(), usernames = []) {
     INSERT OR IGNORE INTO people (id, name) VALUES ('user1', 'User 1'), ('user2', 'User 2');
     ${WATCHES}
 
+    -- Movies a person does not want to be suggested again.
+    CREATE TABLE IF NOT EXISTS dismissals (
+      movie_id INTEGER NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+      person TEXT NOT NULL CHECK (person IN ('user1', 'user2')),
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (movie_id, person)
+    ) STRICT;
+
     CREATE TABLE IF NOT EXISTS sync_state (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL

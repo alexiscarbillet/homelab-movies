@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createDatabase, listPeople } from "../src/database.js";
+import { recommend } from "../src/recommend.js";
 import { as, personal, startApp, titles } from "./helpers.js";
 
 const watch = (call, id, person, body = {}) => call(`/api/movies/${id}/watches/${person}`, { method: "PUT", body });
@@ -153,7 +154,10 @@ test("recommendations follow the ratings and say why", async (t) => {
   await watch(alice, 1, "user1", { rating: 5, comment: "Loved the android" });
   await watch(alice, 6, "user1", { rating: 1, comment: "Boring" });
   const mine = await suggest(alice);
-  assert.deepEqual(mine.movies.slice(0, 2).map(({ title }) => title).sort(), ["Blade Runner", "Prometheus"]);
+  // Both by the director of Alien, but not one right after the other.
+  const first = mine.movies.slice(0, 3).map(({ title }) => title);
+  assert.equal(first[0], "Blade Runner");
+  assert.equal(first.includes("Prometheus"), true);
   assert.equal(mine.movies.at(-1).title, "You've Got Mail");
   assert.deepEqual(mine.movies[0].reasons[0].person, "user1");
   assert.equal(mine.movies[0].reasons[0].liked, "Alien");
@@ -168,6 +172,55 @@ test("recommendations follow the ratings and say why", async (t) => {
   assert.equal(both.basedOn, 3);
   assert.equal(both.movies.some(({ id }) => [1, 5, 6].includes(id)), false);
   assert.deepEqual(titles({ body: await suggest(alice, "genre=878&source=crave") }).sort(), ["Arrival", "Interstellar"]);
+});
+
+test("not interested: hidden from my suggestions and ours, not from theirs, and it can be undone", async (t) => {
+  const { alice, bob, base } = await startApp(t);
+  const has = async (call, audience) => (await call(`/api/recommendations?for=${audience}`)).body.movies.some(({ id }) => id === 7);
+  const dismiss = (call, id, method = "PUT") => call(`/api/movies/${id}/dismissal`, { method });
+  assert.deepEqual((await dismiss(alice, 7)).body, { dismissed: 1 });
+  assert.deepEqual((await dismiss(alice, 7)).body, { dismissed: 1 });
+  assert.deepEqual([await has(alice, "user1"), await has(alice, "everyone"), await has(alice, "user2")], [false, false, true]);
+  assert.deepEqual(titles(await alice("/api/dismissals")), ["Interstellar"]);
+  assert.deepEqual(titles(await bob("/api/dismissals")), []);
+  assert.equal((await bob("/api/recommendations")).body.dismissed, 0);
+  // Still in the catalogue, and another person cannot undo it.
+  assert.equal((await alice("/api/movies?q=interstellar")).body.total, 1);
+  await dismiss(bob, 7, "DELETE");
+  assert.equal(await has(alice, "user1"), false);
+  assert.deepEqual((await dismiss(alice, 7, "DELETE")).body, { dismissed: 0 });
+  assert.equal(await has(alice, "user1"), true);
+  assert.equal((await dismiss(alice, 12345)).status, 404);
+  assert.equal((await alice("/api/movies/7/dismissal", { method: "PUT", action: false })).status, 403);
+  assert.equal((await dismiss(as(base, personal("member", "carol")), 7)).status, 403);
+});
+
+test("recommendations: recent ratings count more than old ones", async (t) => {
+  const { alice } = await startApp(t);
+  const order = async () => titles(await alice("/api/recommendations")).filter((title) => ["Blade Runner", "Sleepless in Seattle"].includes(title));
+  // Same stars: the more recent one decides.
+  await watch(alice, 1, "user1", { rating: 5, watchedOn: "2012-01-01" });
+  await watch(alice, 5, "user1", { rating: 5, watchedOn: "2026-12-01" });
+  assert.equal((await order())[0], "Sleepless in Seattle");
+  await watch(alice, 1, "user1", { rating: 5, watchedOn: "2026-12-01" });
+  await watch(alice, 5, "user1", { rating: 5, watchedOn: "2012-01-01" });
+  assert.equal((await order())[0], "Blade Runner");
+});
+
+test("recommendations: one director does not fill the list", () => {
+  const database = createDatabase(":memory:");
+  const movie = database.prepare(`
+    INSERT INTO movies (id, title, original_title, poster, vote_average, vote_count, updated_at) VALUES (?, ?, ?, '/p.jpg', ?, 5000, '2026-12-13')`);
+  const director = database.prepare("INSERT INTO movie_features VALUES (?, 'director', 0, ?)");
+  for (let id = 1; id <= 10; id += 1) {
+    movie.run(id, `Movie ${id}`, `Movie ${id}`, 9 - id / 10);
+    director.run(id, id <= 6 ? "Prolific" : `Director ${id}`);
+  }
+  const ids = recommend(database, { people: ["user1"], limit: 6 }).map(({ id }) => id);
+  database.close();
+  assert.equal(ids[0], 1);
+  assert.equal(ids.length, 6);
+  assert.equal(ids.filter((id) => id <= 6).length < 5, true, String(ids));
 });
 
 test("posters come through the app, only for known movies, once", async (t) => {
