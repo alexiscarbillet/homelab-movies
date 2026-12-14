@@ -1,14 +1,14 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   font-family: "Segoe UI", "Helvetica Neue", sans-serif;
-  color: #f3eef4;
-  background: #17121c;
-  --raised: #231b2a;
-  --line: #43364d;
-  --muted: #b3a6bb;
-  --accent: #ffc857;
-  --on-accent: #2b1f05;
-  --error: #ff9b94;
+  color: light-dark(#282428, #f3eef4);
+  background: light-dark(#f6f4f8, #17121c);
+  --raised: light-dark(#fff, #231b2a);
+  --line: light-dark(#d6c7e3, #43364d);
+  --muted: light-dark(#65596c, #b3a6bb);
+  --accent: light-dark(#805d01, #ffc857);
+  --on-accent: light-dark(#fff, #2b1f05);
+  --error: light-dark(#9c4340, #ff9b94);
 }
 
 * { box-sizing: border-box; }
@@ -63,7 +63,7 @@ a { color: var(--accent); }
 
 .tabs a[aria-current] {
   border-color: var(--accent);
-  color: #f3eef4;
+  color: light-dark(#282428, #f3eef4);
 }
 
 .search { flex: 1 1 220px; max-width: 360px; margin-left: auto; }
@@ -176,7 +176,7 @@ label span { color: var(--muted); font-size: 13px; }
 }
 
 .card-title { font-size: 16px; font-weight: 600; line-height: 1.25; }
-.card-sources { color: #d9cbe2; }
+.card-sources { color: light-dark(#44394b, #d9cbe2); }
 .watch-marks { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .watch-mark, .stars-text { color: var(--accent); }
 .reason { margin-top: 2px; color: var(--muted); font-size: 13px; }
@@ -213,7 +213,7 @@ label span { color: var(--muted); font-size: 13px; }
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #1c1622;
+  background: light-dark(#fff, #1c1622);
   color: inherit;
 }
 
@@ -280,3 +280,18 @@ dd { margin: 0; }
   .movie-body { grid-template-columns: 1fr; gap: 14px; padding: 18px; }
   .movie-poster { width: 130px; }
 }
+
+/* Link back to the homepage, the same in every app. */
+.brand-group { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.home-link {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-left: -10px;
+  border-radius: 10px;
+  color: inherit;
+  opacity: .7;
+}
+.home-link:hover, .home-link:focus-visible { opacity: 1; background: rgb(128 128 128 / 18%); }

@@ -197,3 +197,17 @@ test("static files have a CSP and answer 304", async (t) => {
   }
   assert.equal((await fetch(`${base}/package.json`)).status, 404);
 });
+
+test("the page can be installed: its icon, manifest and images resolve", async (t) => {
+  const { base } = await startApp(t, { synced: false });
+  const page = await (await fetch(`${base}/`)).text();
+  const linked = [...page.matchAll(/<link rel="(?:icon|apple-touch-icon|manifest)" href="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(linked.length, 3);
+  const manifest = await (await fetch(`${base}/manifest.webmanifest`)).json();
+  for (const path of [...linked, ...manifest.icons.map((icon) => icon.src)]) {
+    const response = await fetch(`${base}${path}`);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get("content-type"), /^(image\/|application\/manifest\+json)/, path);
+    await response.arrayBuffer();
+  }
+});
